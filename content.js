@@ -37,10 +37,10 @@ function setupEnhancedClaudeExporter() {
   };
 
   const DELAYS = {
-    hover: 50,
-    edit: 150,
-    copy: 100,
-    artifact: 200
+    hover: 100,        // Increased to prevent rapid DOM manipulation
+    edit: 200,         // Increased to allow UI to settle
+    copy: 150,         // Increased to prevent triggering UI resets
+    artifact: 300      // Increased for large content processing
   };
 
   // ============= UTILITY FUNCTIONS =============
@@ -409,14 +409,31 @@ function setupEnhancedClaudeExporter() {
 
   async function extractMessageContent(messageContainer, messageIndex) {
     try {
+      // Try direct text extraction first (less invasive)
+      const directContent = messageContainer.textContent?.trim();
+      if (directContent && directContent.length > 10) {
+        console.log(`📝 Extracted message ${messageIndex + 1} directly from DOM`);
+        return directContent;
+      }
+
+      // Fallback to edit button method if direct extraction fails
       messageContainer.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
       await delay(DELAYS.hover);
 
       const messageGroup = messageContainer.closest(SELECTORS.messageGroup);
       const editButton = findEditButton(messageGroup);
 
-      if (editButton) {
-        console.log(`📝 Extracting message ${messageIndex + 1} via edit`);
+      if (editButton && editButton.offsetParent !== null) {
+        console.log(`📝 Extracting message ${messageIndex + 1} via edit button`);
+
+        // Ensure button is in viewport without aggressive scrolling
+        const rect = editButton.getBoundingClientRect();
+        const isInViewport = rect.top >= 0 && rect.bottom <= window.innerHeight;
+        if (!isInViewport) {
+          editButton.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+          await delay(50);
+        }
+
         editButton.click();
         await delay(DELAYS.edit);
 
@@ -426,15 +443,19 @@ function setupEnhancedClaudeExporter() {
           content = editTextarea.value;
         }
 
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        // Close edit mode gracefully
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         await delay(DELAYS.hover);
 
         if (content) return content;
       }
 
-      console.warn(`Failed to extract message ${messageIndex + 1}`);
+      console.warn(`⚠️ Could not extract message ${messageIndex + 1}`);
+      return directContent || ''; // Return whatever we got
     } catch (error) {
-      console.warn(`Failed to extract message ${messageIndex + 1}:`, error);
+      console.warn(`⚠️ Error extracting message ${messageIndex + 1}:`, error.message);
+      // Try to return direct content as fallback
+      return messageContainer.textContent?.trim() || '';
     } finally {
       messageContainer.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
     }
@@ -574,24 +595,36 @@ function setupEnhancedClaudeExporter() {
   async function triggerClaudeResponseCopy() {
     const copyButtons = document.querySelectorAll(SELECTORS.copyButton);
     if (copyButtons.length === 0) {
-      throw new Error('No Claude copy buttons found!');
+      console.warn('⚠️ No Claude copy buttons found - responses will be extracted directly from DOM');
+      return; // Not a fatal error, we extract from DOM anyway
     }
 
-    console.log(`🚀 Clicking ${copyButtons.length} Claude copy buttons...`);
+    console.log(`🚀 Found ${copyButtons.length} Claude copy buttons (optional extraction method)`);
 
     for (let i = 0; i < copyButtons.length; i++) {
       const button = copyButtons[i];
       try {
+        // Only click visible buttons to avoid triggering UI reflows
         if (button.offsetParent !== null) {
-          button.scrollIntoView({ behavior: 'instant', block: 'nearest' });
-          button.click();
-          console.log(`🖱️ Clicked copy button ${i + 1}/${copyButtons.length}`);
+          // Check if button is reasonably close to viewport
+          const rect = button.getBoundingClientRect();
+          const isNearViewport = rect.top < window.innerHeight * 2 && rect.bottom > -window.innerHeight;
+
+          if (isNearViewport) {
+            // Gentle scroll that doesn't trigger lazy loading
+            button.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+            await delay(30);
+
+            button.click();
+            console.log(`🖱️ Clicked copy button ${i + 1}/${copyButtons.length}`);
+            await delay(DELAYS.copy);
+          } else {
+            console.log(`⏭️ Skipping button ${i + 1} (too far from viewport)`);
+          }
         }
       } catch (error) {
-        console.warn(`Failed to click button ${i + 1}:`, error);
-      }
-      if (i < copyButtons.length - 1) {
-        await delay(DELAYS.copy);
+        console.warn(`⚠️ Failed to click button ${i + 1}:`, error.message);
+        // Continue with other buttons
       }
     }
   }
@@ -725,30 +758,44 @@ function setupEnhancedClaudeExporter() {
     console.log('📤 Sending download request to background script...');
     console.log('📦 Content size:', content.length, 'characters');
 
-    // Send message to background script to handle download
-    chrome.runtime.sendMessage({
-      action: 'download',
-      content: content,
-      filename: filename
-    }, (response) => {
-      if (chrome.runtime.lastError) {
-        console.error('❌ Message passing error:', chrome.runtime.lastError);
-        statusDiv.textContent = '❌ Download failed!';
-        statusDiv.style.background = '#f44336';
-      } else if (response && !response.success) {
-        console.error('❌ Background script error:', response.error);
-        statusDiv.textContent = `❌ Download failed: ${response.error}`;
-        statusDiv.style.background = '#f44336';
-      } else if (response && response.success) {
-        console.log('✅ Download initiated successfully');
-        console.log('✅ Download ID:', response.downloadId);
-        statusDiv.textContent = '✅ Download started!';
-        statusDiv.style.background = '#4caf50';
-      } else {
-        console.warn('⚠️ Unexpected response:', response);
-        console.log('✅ Download request sent (no response received)');
-      }
-    });
+    try {
+      // Send message to background script to handle download
+      chrome.runtime.sendMessage({
+        action: 'download',
+        content: content,
+        filename: filename
+      }, (response) => {
+        if (chrome.runtime.lastError) {
+          console.error('❌ Message passing error:', chrome.runtime.lastError);
+          console.error('❌ This usually means the background script failed to process the request');
+          statusDiv.textContent = `❌ Download failed: ${chrome.runtime.lastError.message}`;
+          statusDiv.style.background = '#f44336';
+          // Keep error visible longer
+          setTimeout(cleanup, 15000);
+        } else if (response && !response.success) {
+          console.error('❌ Background script error:', response.error);
+          statusDiv.textContent = `❌ Download failed: ${response.error}`;
+          statusDiv.style.background = '#f44336';
+          setTimeout(cleanup, 15000);
+        } else if (response && response.success) {
+          console.log('✅ Download initiated successfully');
+          console.log('✅ Download ID:', response.downloadId);
+          statusDiv.textContent = '✅ Download started!';
+          statusDiv.style.background = '#4caf50';
+        } else {
+          console.warn('⚠️ Unexpected response:', response);
+          console.log('✅ Download request sent (no response received)');
+          // Assume success if no error
+          statusDiv.textContent = '✅ Download requested';
+          statusDiv.style.background = '#4caf50';
+        }
+      });
+    } catch (error) {
+      console.error('❌ Failed to send download request:', error);
+      statusDiv.textContent = `❌ Failed to initiate download: ${error.message}`;
+      statusDiv.style.background = '#f44336';
+      setTimeout(cleanup, 15000);
+    }
   }
 
   // ============= MAIN EXPORT FLOW =============
@@ -756,33 +803,58 @@ function setupEnhancedClaudeExporter() {
   async function startExport() {
     try {
       statusDiv.textContent = '⏳ Starting enhanced export...';
+      console.log('🚀 Starting export process...');
 
-      // Step 1: Extract human messages
+      // Step 1: Extract human messages (less invasive now)
       statusDiv.textContent = '📝 Extracting human messages...';
-      await extractAllHumanMessages();
+      try {
+        await extractAllHumanMessages();
+      } catch (error) {
+        console.error('⚠️ Error extracting human messages:', error);
+        // Continue anyway - we might have some messages
+      }
 
       // Step 2: Extract artifacts
       statusDiv.textContent = '🎨 Extracting artifacts...';
-      await extractArtifacts();
-      await delay(DELAYS.artifact);
+      try {
+        await extractArtifacts();
+        await delay(DELAYS.artifact);
+      } catch (error) {
+        console.error('⚠️ Error extracting artifacts:', error);
+        // Continue anyway
+      }
 
       // Step 3: Extract attachments
       statusDiv.textContent = '📎 Extracting attachments...';
-      await extractAttachments();
-      await delay(DELAYS.artifact);
+      try {
+        await extractAttachments();
+        await delay(DELAYS.artifact);
+      } catch (error) {
+        console.error('⚠️ Error extracting attachments:', error);
+        // Continue anyway
+      }
 
       // Step 4: Extract Claude responses directly from DOM
       statusDiv.textContent = '🤖 Extracting Claude responses...';
-      await extractClaudeResponses();
-      await delay(DELAYS.artifact);
+      try {
+        await extractClaudeResponses();
+        await delay(DELAYS.artifact);
+      } catch (error) {
+        console.error('⚠️ Error extracting Claude responses:', error);
+        // Continue anyway
+      }
 
       // Complete export
+      console.log('✅ All extraction steps complete, building export...');
       completeExport();
 
     } catch (error) {
-      statusDiv.textContent = `❌ Error: ${error.message}`;
+      console.error('❌ Critical export error:', error);
+      console.error('❌ Stack:', error.stack);
+      statusDiv.textContent = `❌ Export error: ${error.message}`;
       statusDiv.style.background = '#f44336';
-      console.error('Export failed:', error);
+      interceptorActive = false; // Ensure we clean up
+      setTimeout(cleanup, 10000);
     }
   }
 
@@ -832,27 +904,48 @@ function setupEnhancedClaudeExporter() {
       });
     }
 
-    const markdown = buildEnhancedMarkdown();
-    const filename = `${getConversationTitle()}_full_context.md`;
-    downloadMarkdown(markdown, filename);
+    try {
+      const markdown = buildEnhancedMarkdown();
 
-    const summary = [
-      `✅ Exported: ${filename}`,
-      `📝 ${humanMessages.length}msg`,
-      `🤖 ${capturedResponses.length}resp`,
-      artifacts.length > 0 ? `🎨 ${artifacts.length}art` : '',
-      attachments.length > 0 ? `📎 ${attachments.length}att` : ''
-    ].filter(Boolean).join(' | ');
+      // Validate content size
+      const contentSize = new Blob([markdown]).size;
+      const sizeMB = (contentSize / 1024 / 1024).toFixed(2);
+      console.log(`📏 Total export size: ${sizeMB}MB`);
 
-    statusDiv.textContent = summary;
-    statusDiv.style.background = '#4CAF50';
-    statusDiv.style.fontSize = '12px';
+      // Warn about large exports (informational only)
+      if (contentSize > 50 * 1024 * 1024) {
+        console.warn(`⚠️ Large export: ${sizeMB}MB - this may take a moment`);
+        statusDiv.textContent = `⏳ Processing large export (${sizeMB}MB)...`;
+        statusDiv.style.background = '#FF9800';
+      }
 
-    console.log('\n🎉 Enhanced export complete!');
-    console.log(`📄 File: ${filename}`);
-    console.log('\n💡 Tip: Check the "CONTEXT" section at the end of the markdown for all artifacts and file contents.');
+      const filename = `${getConversationTitle()}_full_context.md`;
+      downloadMarkdown(markdown, filename);
 
-    setTimeout(cleanup, 5000);
+      const summary = [
+        `✅ Exported: ${filename}`,
+        `📝 ${humanMessages.length}msg`,
+        `🤖 ${capturedResponses.length}resp`,
+        artifacts.length > 0 ? `🎨 ${artifacts.length}art` : '',
+        attachments.length > 0 ? `📎 ${attachments.length}att` : '',
+        `(${sizeMB}MB)`
+      ].filter(Boolean).join(' | ');
+
+      statusDiv.textContent = summary;
+      statusDiv.style.background = '#4CAF50';
+      statusDiv.style.fontSize = '12px';
+
+      console.log('\n🎉 Enhanced export complete!');
+      console.log(`📄 File: ${filename} (${sizeMB}MB)`);
+      console.log('\n💡 Tip: Check the "CONTEXT" section at the end of the markdown for all artifacts and file contents.');
+
+      setTimeout(cleanup, 5000);
+    } catch (error) {
+      console.error('❌ Export failed:', error);
+      statusDiv.textContent = `❌ Export failed: ${error.message}`;
+      statusDiv.style.background = '#f44336';
+      setTimeout(cleanup, 10000);
+    }
   }
 
   function cleanup() {
