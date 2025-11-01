@@ -754,15 +754,22 @@ function setupEnhancedClaudeExporter() {
   }
 
   // Modified download function to use Chrome extension API
+  // Creates Blob URL in content script (has DOM APIs) then sends to background for download
   function downloadMarkdown(content, filename) {
-    console.log('📤 Sending download request to background script...');
+    console.log('📤 Preparing download...');
     console.log('📦 Content size:', content.length, 'characters');
 
     try {
-      // Send message to background script to handle download
+      // Create Blob URL here in content script (Manifest V3 service workers don't have URL API)
+      const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+
+      console.log('🔗 Blob URL created, sending to background script...');
+
+      // Send blob URL to background script to handle download
       chrome.runtime.sendMessage({
         action: 'download',
-        content: content,
+        blobUrl: blobUrl,
         filename: filename
       }, (response) => {
         if (chrome.runtime.lastError) {
@@ -770,28 +777,42 @@ function setupEnhancedClaudeExporter() {
           console.error('❌ This usually means the background script failed to process the request');
           statusDiv.textContent = `❌ Download failed: ${chrome.runtime.lastError.message}`;
           statusDiv.style.background = '#f44336';
-          // Keep error visible longer
+          // Clean up blob URL
+          URL.revokeObjectURL(blobUrl);
           setTimeout(cleanup, 15000);
         } else if (response && !response.success) {
           console.error('❌ Background script error:', response.error);
           statusDiv.textContent = `❌ Download failed: ${response.error}`;
           statusDiv.style.background = '#f44336';
+          // Clean up blob URL
+          URL.revokeObjectURL(blobUrl);
           setTimeout(cleanup, 15000);
         } else if (response && response.success) {
           console.log('✅ Download initiated successfully');
           console.log('✅ Download ID:', response.downloadId);
           statusDiv.textContent = '✅ Download started!';
           statusDiv.style.background = '#4caf50';
+
+          // Clean up blob URL after a delay to ensure download starts
+          setTimeout(() => {
+            URL.revokeObjectURL(blobUrl);
+            console.log('🧹 Blob URL cleaned up');
+          }, 2000);
         } else {
           console.warn('⚠️ Unexpected response:', response);
           console.log('✅ Download request sent (no response received)');
           // Assume success if no error
           statusDiv.textContent = '✅ Download requested';
           statusDiv.style.background = '#4caf50';
+
+          // Clean up blob URL
+          setTimeout(() => {
+            URL.revokeObjectURL(blobUrl);
+          }, 2000);
         }
       });
     } catch (error) {
-      console.error('❌ Failed to send download request:', error);
+      console.error('❌ Failed to create download:', error);
       statusDiv.textContent = `❌ Failed to initiate download: ${error.message}`;
       statusDiv.style.background = '#f44336';
       setTimeout(cleanup, 15000);

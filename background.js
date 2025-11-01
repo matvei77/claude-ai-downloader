@@ -7,24 +7,16 @@ console.log('🔧 Claude Exporter background service worker loaded');
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'download') {
     console.log('📥 Download request received:', request.filename);
-    console.log('📦 Content size:', request.content.length, 'characters');
+    console.log('🔗 Using Blob URL from content script:', request.blobUrl);
 
     try {
-      // Calculate size for logging
-      const contentSize = new Blob([request.content]).size;
-      const sizeMB = (contentSize / 1024 / 1024).toFixed(2);
-      console.log(`📏 Content size: ${sizeMB}MB`);
-
-      // Use Blob URL instead of data URL to avoid size limits
-      // Data URLs are limited to ~2MB, Blob URLs have no practical limit
-      const blob = new Blob([request.content], { type: 'text/markdown;charset=utf-8' });
-      const blobUrl = URL.createObjectURL(blob);
-
-      console.log('🔗 Blob URL created, initiating download...');
+      // Content script creates the Blob URL (it has access to URL API)
+      // Background script just initiates the download
+      console.log('⬇️ Initiating download...');
 
       // Trigger download using Chrome downloads API
       chrome.downloads.download({
-        url: blobUrl,
+        url: request.blobUrl,
         filename: request.filename,
         saveAs: true, // Show save dialog
         conflictAction: 'uniquify' // Auto-rename if file exists
@@ -32,19 +24,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         if (chrome.runtime.lastError) {
           console.error('❌ Download failed:', chrome.runtime.lastError);
           console.error('❌ Error details:', chrome.runtime.lastError.message);
-          // Clean up blob URL
-          URL.revokeObjectURL(blobUrl);
           sendResponse({ success: false, error: chrome.runtime.lastError.message });
         } else {
           console.log(`✅ Download started with ID: ${downloadId}`);
           console.log(`✅ File: ${request.filename}`);
-
-          // Clean up blob URL after a delay to ensure download starts
-          setTimeout(() => {
-            URL.revokeObjectURL(blobUrl);
-            console.log('🧹 Blob URL cleaned up');
-          }, 1000);
-
           sendResponse({ success: true, downloadId: downloadId });
         }
       });
