@@ -134,10 +134,22 @@ claude-ai-download/
 2. Select "Inspect popup"
 3. Console will show popup script logs
 
+## Recent Improvements
+
+### v1.1.2 - Conversation Restart Bug Fix
+- Fixed critical bug causing conversation restarts with large exports
+- Replaced data URLs with Blob URLs (no size limit)
+- Made DOM extraction less invasive
+- Added size validation and warnings
+- Improved error handling and user feedback
+- Increased delays to prevent UI resets
+
+See `BUGFIX_SUMMARY.md` for technical details.
+
 ## Known Limitations
 
 - **DOM Selectors**: Claude may update their UI, breaking selectors
-- **Large Conversations**: Very long conversations may take longer to process
+- **Large Conversations**: Very long conversations work but may take a few extra seconds
 - **Image Downloads**: Only captures image URLs, not the actual image files
 - **Real-time Updates**: Must click export button; doesn't auto-export
 - **Formatting**: Some special formatting in Claude's responses may not be preserved perfectly
