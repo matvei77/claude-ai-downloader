@@ -25,8 +25,20 @@ function setupEnhancedClaudeExporter() {
     copyButton: 'button[data-testid="action-bar-copy"]',
     editTextarea: 'textarea',
     conversationTitle: '[data-testid="chat-title-button"] .truncate, button[data-testid="chat-title-button"] div.truncate',
-    // Artifact selectors - multiple patterns
-    artifactContainer: '[data-testid="artifact"], [class*="artifact"], [class*="Artifact"]',
+    // Artifact selectors - COMPREHENSIVE patterns for all artifact types including deep research
+    artifactContainer: [
+      '[data-testid="artifact"]',
+      '[class*="artifact"]', '[class*="Artifact"]',
+      '[data-testid*="research"]', '[class*="research"]', '[class*="Research"]',
+      '[data-testid*="expanded"]', '[class*="expanded"]', '[class*="Expanded"]',
+      '[data-testid*="panel"]', '[class*="panel"]', '[class*="Panel"]',
+      '[data-testid*="content"]', '[class*="content-viewer"]', '[class*="ContentViewer"]',
+      '[data-testid*="analysis"]', '[class*="analysis"]', '[class*="Analysis"]',
+      '[role="article"]', '[role="region"]', '[role="document"]',
+      '[class*="prose"]', '[class*="markdown"]',
+      '[class*="slide-out"]', '[class*="drawer"]', '[class*="modal"]',
+      'article', 'section[class*="content"]'
+    ].join(', '),
     artifactContent: 'code, pre, [class*="artifact"]',
     artifactPanel: '[class*="slide-out"], [class*="panel"]',
     // Attachment selectors - multiple patterns
@@ -73,9 +85,11 @@ function setupEnhancedClaudeExporter() {
 
   async function extractArtifacts() {
     console.log('🎨 Extracting artifacts...');
+    console.log('🔍 Using comprehensive selectors for artifacts, deep research, and expanded content');
 
     // Method 1: Extract from visible artifact containers
     const artifactElements = document.querySelectorAll(SELECTORS.artifactContainer);
+    console.log(`  📍 Found ${artifactElements.length} potential artifact elements in DOM`);
 
     for (let i = 0; i < artifactElements.length; i++) {
       const artifact = artifactElements[i];
@@ -98,14 +112,26 @@ function setupEnhancedClaudeExporter() {
         }
 
         if (content.trim()) {
+          const artifactType = determineArtifactType(artifact, language);
+
           artifacts.push({
             index: i,
             title: sanitizeFilename(title),
             language: language,
             content: content.trim(),
-            type: determineArtifactType(artifact, language)
+            type: artifactType,
+            metadata: {
+              className: artifact.className,
+              dataTestId: artifact.getAttribute('data-testid'),
+              role: artifact.getAttribute('role')
+            }
           });
-          console.log(`  ✓ Artifact ${i + 1}: ${title} (${language})`);
+
+          // Enhanced logging with metadata
+          const className = artifact.className || 'no-class';
+          const dataTestId = artifact.getAttribute('data-testid') || 'no-testid';
+          console.log(`  ✓ Artifact ${i + 1}: ${title} (${language}, ${content.length} chars)`);
+          console.log(`    └─ Type: ${artifactType}, Class: ${className.substring(0, 50)}, TestID: ${dataTestId}`);
         }
       } catch (error) {
         console.warn(`  ⚠ Failed to extract artifact ${i + 1}:`, error);
@@ -155,57 +181,205 @@ function setupEnhancedClaudeExporter() {
       }
     }
 
+    // Method 4: ULTIMATE FALLBACK - Capture ANY large content blocks
+    console.log('  🔍 Running ultimate fallback scan for large content...');
+    try {
+      await extractLargeContentBlocks();
+    } catch (error) {
+      console.warn('  ⚠ Ultimate fallback scan failed:', error);
+    }
+
     console.log(`✅ Extracted ${artifacts.length} artifacts`);
+  }
+
+  async function extractLargeContentBlocks() {
+    // ULTIMATE FALLBACK: Find ANY element with substantial text content
+    // This ensures we never miss deep research outputs or any large content
+
+    console.log('    🔍 Scanning entire DOM for large content blocks...');
+
+    // Get all elements that might contain substantial content
+    const allElements = document.querySelectorAll('div, section, article, main, aside, [role="region"], [role="document"]');
+    let foundCount = 0;
+
+    for (let element of allElements) {
+      // Skip if element is too small or has no text
+      const textContent = element.textContent || '';
+      if (textContent.length < 500) continue;
+
+      // Skip if this is just a container (has many child elements with text)
+      const childrenWithText = Array.from(element.children).filter(c => (c.textContent?.length || 0) > 100);
+      if (childrenWithText.length > 10) continue; // Likely just a container
+
+      // Check if content is already captured
+      const isDuplicate = artifacts.some(a => a.content === textContent.trim());
+      if (isDuplicate) continue;
+
+      // Check if this is meaningful content (not just UI noise)
+      const hasSubstantialSentences = textContent.split(/[.!?]+/).filter(s => s.trim().length > 20).length > 3;
+      if (!hasSubstantialSentences) continue;
+
+      // Get identifying information
+      const classList = element.className || '';
+      const dataTestId = element.getAttribute('data-testid') || '';
+      const role = element.getAttribute('role') || '';
+      const id = element.id || '';
+
+      const title = dataTestId || id || classList.split(' ')[0] || `large_content_${artifacts.length + 1}`;
+
+      // Detect if this looks like research/analysis content
+      const looksLikeResearch =
+        textContent.toLowerCase().includes('research') ||
+        textContent.toLowerCase().includes('analysis') ||
+        textContent.toLowerCase().includes('sources:') ||
+        textContent.toLowerCase().includes('conclusion') ||
+        textContent.toLowerCase().includes('findings') ||
+        classList.toLowerCase().includes('research') ||
+        classList.toLowerCase().includes('expanded') ||
+        dataTestId.toLowerCase().includes('research') ||
+        dataTestId.toLowerCase().includes('expanded');
+
+      artifacts.push({
+        index: artifacts.length,
+        title: sanitizeFilename(title),
+        language: detectLanguageFromContent(textContent),
+        content: textContent.trim(),
+        type: looksLikeResearch ? 'research' : 'content',
+        source: 'ultimate_fallback',
+        metadata: {
+          className: classList,
+          dataTestId: dataTestId,
+          role: role,
+          id: id
+        }
+      });
+
+      foundCount++;
+      console.log(`    ✓ Captured large content: ${title} (${textContent.length} chars)${looksLikeResearch ? ' [RESEARCH]' : ''}`);
+
+      // Limit to prevent capturing too much noise
+      if (foundCount >= 20) {
+        console.log(`    ⚠ Reached limit of 20 additional content blocks`);
+        break;
+      }
+    }
+
+    if (foundCount > 0) {
+      console.log(`    ✅ Ultimate fallback found ${foundCount} additional content blocks`);
+    } else {
+      console.log(`    ℹ No additional large content found`);
+    }
   }
 
   async function extractFromLocalStorage() {
     try {
+      console.log('  🔍 Searching localStorage for artifacts and research content...');
+
       // Claude stores conversation data in localStorage
       const keys = Object.keys(localStorage);
-      const conversationKey = keys.find(k =>
-        k.includes('conversation') ||
-        k.includes('chat') ||
-        k.startsWith('lastActiveOrg')
-      );
+      console.log(`  📦 Found ${keys.length} localStorage keys`);
 
-      if (conversationKey) {
-        const data = JSON.parse(localStorage.getItem(conversationKey));
+      const extractedArtifacts = [];
 
-        // Try to extract artifacts from the structure
-        const extractedArtifacts = [];
+      // Search ALL localStorage keys, not just conversation key
+      for (const key of keys) {
+        try {
+          const rawData = localStorage.getItem(key);
+          if (!rawData || rawData.length < 100) continue; // Skip tiny entries
 
-        if (data && typeof data === 'object') {
-          // Recursively search for artifact-like content
-          const findArtifacts = (obj, depth = 0) => {
-            if (depth > 10) return; // Prevent infinite recursion
+          const data = JSON.parse(rawData);
 
-            if (obj && typeof obj === 'object') {
-              if (obj.type === 'artifact' || obj.artifact) {
-                extractedArtifacts.push({
-                  title: obj.title || obj.identifier,
-                  language: obj.language,
-                  content: obj.content || obj.text,
-                  type: obj.type
+          if (data && typeof data === 'object') {
+            // Recursively search for artifact-like content with BROADER criteria
+            const findArtifacts = (obj, depth = 0, path = '') => {
+              if (depth > 20) return; // Increased depth limit for deep structures
+
+              if (obj && typeof obj === 'object') {
+                // EXPANDED MATCHING CRITERIA - catch artifacts, research, analysis, etc.
+                const matchesArtifact =
+                  obj.type === 'artifact' ||
+                  obj.artifact ||
+                  obj.type === 'research' ||
+                  obj.type === 'deep_research' ||
+                  obj.type === 'analysis' ||
+                  obj.type === 'expanded_content' ||
+                  (typeof obj.type === 'string' && (
+                    obj.type.includes('artifact') ||
+                    obj.type.includes('research') ||
+                    obj.type.includes('content')
+                  ));
+
+                // Look for objects with substantial text content
+                const hasSubstantialContent =
+                  (obj.content && typeof obj.content === 'string' && obj.content.length > 500) ||
+                  (obj.text && typeof obj.text === 'string' && obj.text.length > 500) ||
+                  (obj.body && typeof obj.body === 'string' && obj.body.length > 500) ||
+                  (obj.data && typeof obj.data === 'string' && obj.data.length > 500) ||
+                  (obj.value && typeof obj.value === 'string' && obj.value.length > 500);
+
+                if (matchesArtifact || hasSubstantialContent) {
+                  const content = obj.content || obj.text || obj.body || obj.data || obj.value;
+
+                  // Only add if we have actual content
+                  if (content && typeof content === 'string' && content.length > 100) {
+                    const title = obj.title || obj.identifier || obj.name || obj.label ||
+                                 `storage_artifact_${extractedArtifacts.length + 1}`;
+
+                    // Deduplicate
+                    if (!extractedArtifacts.some(a => a.content === content)) {
+                      extractedArtifacts.push({
+                        title: title,
+                        language: obj.language || obj.lang || detectLanguageFromContent(content),
+                        content: content,
+                        type: obj.type || 'content',
+                        source: `localStorage:${key}:${path}`
+                      });
+                      console.log(`    ✓ Found in storage: ${title} (${content.length} chars) at ${path}`);
+                    }
+                  }
+                }
+
+                // Recursively search nested objects and arrays
+                Object.entries(obj).forEach(([key, val]) => {
+                  if (val && typeof val === 'object') {
+                    findArtifacts(val, depth + 1, path ? `${path}.${key}` : key);
+                  }
                 });
               }
+            };
 
-              Object.values(obj).forEach(val => {
-                if (typeof val === 'object') {
-                  findArtifacts(val, depth + 1);
-                }
-              });
-            }
-          };
-
-          findArtifacts(data);
+            findArtifacts(data);
+          }
+        } catch (e) {
+          // Not JSON or parsing error, skip this key
         }
-
-        return { artifacts: extractedArtifacts };
       }
+
+      console.log(`  ✅ Extracted ${extractedArtifacts.length} items from localStorage`);
+      return { artifacts: extractedArtifacts };
+
     } catch (error) {
       console.warn('Error parsing localStorage:', error);
     }
-    return null;
+    return { artifacts: [] };
+  }
+
+  function detectLanguageFromContent(content) {
+    // Enhanced language detection from content
+    if (!content) return 'text';
+
+    const sample = content.substring(0, 500).toLowerCase();
+
+    // Code patterns
+    if (sample.includes('function ') || sample.includes('const ') || sample.includes('let ') || sample.includes('=>')) return 'javascript';
+    if (sample.includes('def ') || sample.includes('import ') || sample.includes('class ') && sample.includes('self')) return 'python';
+    if (sample.includes('<!doctype') || sample.includes('<html')) return 'html';
+    if (sample.includes('package ') || sample.includes('func ') || sample.includes('type ')) return 'go';
+    if (sample.includes('pub fn') || sample.includes('impl ') || sample.includes('trait ')) return 'rust';
+    if (sample.match(/\{[\s\n]*"[\w]+"\s*:/) || sample.match(/\[\s*\{/)) return 'json';
+    if (sample.includes('```') || sample.includes('##')) return 'markdown';
+
+    return 'text';
   }
 
   function detectLanguage(element) {
