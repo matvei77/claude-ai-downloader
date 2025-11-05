@@ -81,6 +81,115 @@ function setupEnhancedClaudeExporter() {
     return sanitizeFilename(title);
   }
 
+  // ============= ARTIFACT EXPANSION =============
+
+  async function expandAllArtifacts() {
+    console.log('🔓 EXPANDING all artifacts and research panels...');
+    console.log('   (Content must be opened before it can be extracted!)');
+
+    // Find all possible expand/open buttons and triggers
+    const expandSelectors = [
+      // Button text patterns
+      'button:has-text("Open")', 'button:has-text("Expand")', 'button:has-text("View")',
+      'button:has-text("Show")', 'button:has-text("See more")',
+      // Data-testid patterns
+      '[data-testid*="artifact"][data-testid*="open"]',
+      '[data-testid*="artifact"][data-testid*="expand"]',
+      '[data-testid*="artifact"][data-testid*="view"]',
+      '[data-testid*="research"][data-testid*="open"]',
+      '[data-testid*="research"][data-testid*="expand"]',
+      // Class patterns
+      '[class*="artifact"][class*="button"]',
+      '[class*="artifact"][class*="toggle"]',
+      '[class*="artifact"][class*="expand"]',
+      '[class*="research"][class*="button"]',
+      '[class*="research"][class*="toggle"]',
+      '[class*="expand"][class*="button"]',
+      // Generic expand buttons
+      'button[aria-label*="Open"]', 'button[aria-label*="Expand"]',
+      'button[aria-label*="View"]', 'button[aria-label*="Show"]',
+      // Icon buttons (arrows, chevrons)
+      'button svg[class*="chevron"]', 'button svg[class*="arrow"]',
+      'button svg[class*="expand"]',
+    ];
+
+    // Also try clicking on artifact containers themselves (they might be clickable)
+    const clickableContainers = document.querySelectorAll([
+      '[data-testid="artifact"][role="button"]',
+      '[class*="artifact"][role="button"]',
+      '[class*="artifact-preview"]',
+      '[class*="artifact-card"]',
+      '[data-testid*="research-card"]',
+      '[class*="research-card"]'
+    ].join(', '));
+
+    let expandedCount = 0;
+
+    // Try text-based button finding (more reliable)
+    const allButtons = document.querySelectorAll('button, [role="button"], a[class*="button"]');
+    for (let button of allButtons) {
+      const text = button.textContent?.toLowerCase() || '';
+      const ariaLabel = button.getAttribute('aria-label')?.toLowerCase() || '';
+      const dataTestId = button.getAttribute('data-testid')?.toLowerCase() || '';
+
+      const isExpandButton =
+        text.includes('open') || text.includes('expand') || text.includes('view') ||
+        text.includes('show') || text.includes('see more') ||
+        ariaLabel.includes('open') || ariaLabel.includes('expand') || ariaLabel.includes('view') ||
+        dataTestId.includes('open') || dataTestId.includes('expand') || dataTestId.includes('view');
+
+      const isArtifactRelated =
+        text.includes('artifact') || text.includes('research') || text.includes('analysis') ||
+        ariaLabel.includes('artifact') || ariaLabel.includes('research') ||
+        dataTestId.includes('artifact') || dataTestId.includes('research') ||
+        button.closest('[class*="artifact"]') || button.closest('[class*="research"]');
+
+      if ((isExpandButton && isArtifactRelated) || (isExpandButton && text.length < 30)) {
+        try {
+          if (button.offsetParent !== null) { // Check if visible
+            console.log(`  🔓 Clicking expand button: "${button.textContent.trim().substring(0, 30)}" (${dataTestId || 'no-id'})`);
+
+            // Gentle scroll into view
+            button.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+            await delay(50);
+
+            button.click();
+            expandedCount++;
+
+            // Wait for content to load
+            await delay(DELAYS.artifact);
+          }
+        } catch (error) {
+          console.warn(`  ⚠ Failed to click button:`, error.message);
+        }
+      }
+    }
+
+    // Try clicking on artifact containers (in case they're clickable)
+    for (let container of clickableContainers) {
+      try {
+        if (container.offsetParent !== null) {
+          console.log(`  🔓 Clicking artifact container`);
+          container.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+          await delay(50);
+          container.click();
+          expandedCount++;
+          await delay(DELAYS.artifact);
+        }
+      } catch (error) {
+        // Silent fail - might not be clickable
+      }
+    }
+
+    console.log(`✅ Attempted to expand ${expandedCount} artifacts/panels`);
+
+    // Give extra time for all content to fully load
+    if (expandedCount > 0) {
+      console.log(`⏳ Waiting for content to fully load...`);
+      await delay(1000); // Extra second for lazy loading
+    }
+  }
+
   // ============= ARTIFACT EXTRACTION =============
 
   async function extractArtifacts() {
@@ -988,7 +1097,16 @@ function setupEnhancedClaudeExporter() {
         // Continue anyway - we might have some messages
       }
 
-      // Step 2: Extract artifacts
+      // Step 2: EXPAND all artifacts and research panels FIRST!
+      statusDiv.textContent = '🔓 Opening all artifacts...';
+      try {
+        await expandAllArtifacts();
+      } catch (error) {
+        console.error('⚠️ Error expanding artifacts:', error);
+        // Continue anyway - some might have opened
+      }
+
+      // Step 3: Extract artifacts (now that they're open!)
       statusDiv.textContent = '🎨 Extracting artifacts...';
       try {
         await extractArtifacts();
@@ -998,7 +1116,7 @@ function setupEnhancedClaudeExporter() {
         // Continue anyway
       }
 
-      // Step 3: Extract attachments
+      // Step 4: Extract attachments
       statusDiv.textContent = '📎 Extracting attachments...';
       try {
         await extractAttachments();
@@ -1008,7 +1126,7 @@ function setupEnhancedClaudeExporter() {
         // Continue anyway
       }
 
-      // Step 4: Extract Claude responses directly from DOM
+      // Step 5: Extract Claude responses directly from DOM
       statusDiv.textContent = '🤖 Extracting Claude responses...';
       try {
         await extractClaudeResponses();
